@@ -1,0 +1,373 @@
+local wibox = require("wibox")
+local awful = require("awful")
+local gears = require("gears")
+local beautiful = require("beautiful")
+local timer = gears.timer
+local popupLib = require("lib.popup")
+
+local _M = {}
+
+_M.settings = {
+	preview_box_delay = 50,
+}
+
+_M.preview_wbox = wibox({
+    shape = function(cr, width, height)
+        gears.shape.rounded_rect(cr, width, height, beautiful.border_radius)
+    end,
+})
+_M.preview_wbox.border_width = 0
+_M.preview_wbox.ontop = true
+_M.preview_wbox.visible = false
+
+_M.preview_widgets = {}
+
+_M.altTabTable = {}
+_M.altTabIndex = 1
+
+function _M.getClients()
+	local clients = {}
+
+	local s = awful.screen.focused();
+	local idx = 0
+	local c = awful.client.focus.history.get(s, idx)
+
+	while c do
+		table.insert(clients, c)
+
+		idx = idx + 1
+		c = awful.client.focus.history.get(s, idx)
+	end
+
+	local t = s.selected_tag
+	local all = client.get(s)
+
+	for i = 1, #all do
+		local c = all[i]
+		local ctags = c:tags();
+
+		local isCurrentTag = false
+		for j = 1, #ctags do
+			if t == ctags[j] then
+				isCurrentTag = true
+				break
+			end
+		end
+
+		if isCurrentTag then
+
+			local addToTable = true
+			for k = 1, #clients do
+				if clients[k] == c then
+					addToTable = false
+					break
+				end
+			end
+
+			if addToTable then
+				table.insert(clients, c)
+			end
+		end
+	end
+
+	return clients
+end
+
+function _M.populateAltTabTable()
+	local clients = _M.getClients()
+
+	if #_M.altTabTable > 0 then
+		for ci = 1, #clients do
+			for ti = 1, #_M.altTabTable do
+				if _M.altTabTable[ti].client == clients[ci] then
+					_M.altTabTable[ti].client.opacity = _M.altTabTable[ti].opacity
+					_M.altTabTable[ti].client.minimized = _M.altTabTable[ti].minimized
+					break
+				end
+			end
+		end
+	end
+
+	_M.altTabTable = {}
+
+	for i = 1, #clients do
+		table.insert(_M.altTabTable, {
+			client = clients[i],
+			minimized = clients[i].minimized,
+			opacity = clients[i].opacity
+		})
+	end
+end
+
+function _M.clientsHaveChanged()
+	local clients = _M.getClients()
+	return #clients ~= #_M.altTabTable
+end
+
+function _M.updatePreview()
+	if _M.clientsHaveChanged() then
+		_M.populateAltTabTable()
+		_M.preview()
+	end
+
+	for i = 1, #_M.preview_widgets do
+		_M.preview_widgets[i]:emit_signal("widget::updated")
+	end
+end
+
+function _M.cycle(dir)
+
+	_M.altTabIndex = _M.altTabIndex + dir
+	if _M.altTabIndex > #_M.altTabTable then
+		_M.altTabIndex = 1
+	elseif _M.altTabIndex < 1 then
+		_M.altTabIndex = #_M.altTabTable
+	end
+
+	_M.updatePreview()
+
+	_M.altTabTable[_M.altTabIndex].client.minimized = false
+end
+
+function _M.preview()
+    local screen = awful.screen.focused()
+    _M.preview_wbox.screen = screen
+
+    _M.preview_wbox:set_bg(beautiful.bg_normal)
+
+	local cols = 3
+	if #_M.altTabTable == 4 then
+		cols = 2
+	end
+
+    local w = 150
+	local h = w * 0.75
+	local innerMargin = 10
+	local outerMargin = 10
+	local spacing = 10
+	local textboxHeight = w * 0.125
+	local W = (w + 2 * innerMargin) * math.min(cols, #_M.altTabTable)
+		+ (math.min(cols, #_M.altTabTable) - 1) * spacing
+		+ 2 * outerMargin
+	local H = (h + textboxHeight + 2 * (innerMargin)) * math.ceil(#_M.altTabTable / cols)
+		+ spacing * (math.ceil(#_M.altTabTable / cols) - 1)
+		+ 2 * outerMargin
+
+    local workarea = screen.workarea
+	local x = workarea.x + (workarea.width - W) / 2
+	local y = workarea.y + (workarea.height - H) / 2
+	_M.preview_wbox:geometry({x = x, y = y, width = W, height = H})
+
+	local leftRightTab = {}
+	local leftRightTabToAltTabIndex = {}
+	local nLeft
+	local nRight
+	if #_M.altTabTable == 2 then
+		nLeft = 0
+		nRight = 2
+	else
+		nLeft = math.floor(#_M.altTabTable / 2)
+		nRight = math.ceil(#_M.altTabTable / 2)
+	end
+
+	for i = 1, nLeft do
+		table.insert(leftRightTab, _M.altTabTable[#_M.altTabTable - nLeft + i].client)
+		table.insert(leftRightTabToAltTabIndex, #_M.altTabTable - nLeft + i)
+	end
+	for i = 1, nRight do
+		table.insert(leftRightTab, _M.altTabTable[i].client)
+		table.insert(leftRightTabToAltTabIndex, i)
+	end
+
+	_M.preview_widgets = {}
+
+	for i = 1, #leftRightTab do
+		local c = leftRightTab[i]
+
+		local preview_img = wibox.widget.base.make_widget()
+		preview_img.fit = function(preview_widget, width, height)
+			return w, h
+		end
+		preview_img.draw = function(preview_img, preview_wbox, cr, width, height)
+			local cg = c:geometry()
+			local tx, ty, sx, sy
+			tx = 0
+			ty = 0
+			if cg.width > cg.height then
+				sx = w / cg.width
+				sy = math.min(sx, h / cg.height)
+			else
+				sy = h / cg.height
+				sx = math.min(sy, h / cg.width)
+			end
+			tx = (w - sx * cg.width) / 2
+			ty = (h - sy * cg.height) / 2
+
+			local tmp = gears.surface(c.content)
+			cr:translate(tx, ty)
+			cr:scale(sx, sy)
+			cr:set_source_surface(tmp, 0, 0)
+			cr:paint()
+			tmp:finish()
+		end
+
+		local bg = beautiful.bg_light
+
+		if c == _M.altTabTable[_M.altTabIndex].client then
+			bg = beautiful.bg_very_light
+		end
+
+        local client_widget = wibox.widget {
+			{
+				{
+					preview_img,
+					{
+						{
+							image = c.icon,
+							widget = wibox.widget.imagebox
+						},
+						{
+							font = "Roboto Bold 10",
+							markup = c.class,
+							widget = wibox.widget.textbox
+						},
+						spacing = 5,
+						forced_width = w,
+						forced_height = textboxHeight,
+						layout = wibox.layout.fixed.horizontal
+					},
+					layout = wibox.layout.fixed.vertical
+				},
+				margins = innerMargin,
+				widget = wibox.container.margin
+			},
+			bg = bg,
+			widget = wibox.container.background
+		}
+
+		local container = wibox.widget {
+			client_widget,
+			shape = function(cr, width, height)
+				gears.shape.rounded_rect(cr, width, height, beautiful.border_radius)
+			end,
+			widget = wibox.container.background
+		}
+
+		container:connect_signal("widget::updated", function()
+			bg = beautiful.bg_light
+
+			if c == _M.altTabTable[_M.altTabIndex].client then
+				bg = beautiful.bg_very_light
+			end
+			client_widget.bg = bg
+		end)
+
+        _M.preview_widgets[i] = container
+
+	end
+
+    local preview_layout = wibox.layout.grid()
+	preview_layout.forced_num_cols = cols
+	preview_layout.spacing = spacing
+
+	for i = 1, #leftRightTab do
+		preview_layout:add(_M.preview_widgets[i])
+	end
+
+	_M.preview_wbox:set_widget(wibox.widget {
+		popupLib.separator(),
+		{
+			preview_layout,
+			margins = outerMargin,
+			widget = wibox.container.margin
+		},
+		layout = wibox.layout.fixed.vertical
+	})
+end
+
+function _M.showPreview()
+	_M.preview()
+	_M.preview_wbox.visible = true
+
+	local timeout_duration = 10
+	local hide_timer = timer.start_new(timeout_duration, function()
+		if _M.preview_wbox.visible then
+			_M.preview_wbox.visible = false
+		end
+	end)
+end
+
+function _M.switch(dir, mod_key1, release_key, mod_key2, key_switch)
+	_M.populateAltTabTable()
+
+	if #_M.altTabTable == 0 then
+		return
+	end
+
+	_M.altTabIndex = 1
+
+	local previewDelay = _M.settings.preview_box_delay / 1000
+	_M.previewDelayTimer = timer({timeout = previewDelay})
+	_M.previewDelayTimer:connect_signal("timeout", function()
+		_M.previewDelayTimer:stop()
+		_M.showPreview()
+	end)
+	_M.previewDelayTimer:start()
+
+	keygrabber.run(
+		function (mod, key, event)
+
+			if gears.table.hasitem(mod, mod_key1) then
+				if (key == release_key or key == "Escape") and event == "release" then
+					if _M.preview_wbox.visible == true then
+						_M.preview_wbox.visible = false
+					end
+
+					if key == "Escape" then
+						for i = 1, #_M.altTabTable do
+							_M.altTabTable[i].client.opacity = _M.altTabTable[i].opacity
+							_M.altTabTable[i].client.minimized = _M.altTabTable[i].minimized
+						end
+					else
+
+						local c
+						for i = 1, _M.altTabIndex - 1 do
+							c = _M.altTabTable[_M.altTabIndex - i].client
+							if not _M.altTabTable[i].minimized then
+								c:raise()
+								client.focus = c
+							end
+						end
+
+						c = _M.altTabTable[_M.altTabIndex].client
+						c:raise()
+						client.focus = c
+
+						for i = 1, #_M.altTabTable do
+							if i ~= _M.altTabIndex and _M.altTabTable[i].minimized then
+								_M.altTabTable[i].client.minimized = true
+							end
+							_M.altTabTable[i].client.opacity = _M.altTabTable[i].opacity
+						end
+					end
+
+					keygrabber.stop()
+
+				elseif key == key_switch and event == "press" then
+					if gears.table.hasitem(mod, mod_key2) then
+
+						_M.cycle(-1)
+					else
+
+						_M.cycle( 1)
+					end
+				end
+			end
+		end
+	)
+
+	_M.cycle(dir)
+
+end
+
+return {switch = _M.switch, settings = _M.settings}

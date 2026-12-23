@@ -1,0 +1,10 @@
+/* colors */
+* {
+  al: #00000000; /* transparent stays transparent */
+  bg: #000000;   /* background → pure black */
+  se: #121212;   /* secondary → deep gray */
+  fg: #e0e0e0;   /* foreground → light gray text */
+  ac: #0a0a0a;   /* accent → subtle off-black */
+  br: #2a2a2a;   /* border → medium gray */
+}
+
